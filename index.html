@@ -604,48 +604,98 @@
     });
 
     async function sendMessage() {
-      const text = promptEl.value.trim();
-      if (!text) return;
+  const question = promptEl.value.trim();
+  if (!question || sendBtn.disabled) return;
 
-      promptEl.value = "";
-      autoResize();
-      sendBtn.disabled = true;
-      setStatus("busy", "Compilando respuesta...");
+  if (!tg || !tg.initData) {
+    setStatus("err", "Abre el asistente desde Telegram");
+    return;
+  }
 
-      appendMessage("user", text);
-      conversation.push({ role: "user", content: text });
+  promptEl.value = "";
+  autoResize();
+  sendBtn.disabled = true;
 
-      const aiBubble = appendMessage("assistant", "Analizando código y contexto...");
+  appendMessage("user", question);
+  conversation.push({ role: "user", content: question });
 
-      try {
-        const res = await fetch(BACKEND_URL, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            messages: conversation.slice(-8),
-            initData: tg ? tg.initData : ""
-          })
-        });
+  const aiBubble = appendMessage(
+    "assistant",
+    "Enviando consulta al ESP32..."
+  );
 
-        const data = await res.json();
-        if (!res.ok) {
-          throw new Error(data.error || `HTTP ${res.status}`);
-        }
+  try {
+    const response = await fetch(BACKEND_URL + "/api/chat", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        messages: [{ role: "user", content: question }],
+        initData: tg.initData
+      })
+    });
 
-        const reply = (data.reply || "").trim() || "[Sin respuesta del modelo]";
-        aiBubble.innerHTML = "";
-        aiBubble.appendChild(renderMarkdownLite(reply));
-        conversation.push({ role: "assistant", content: reply });
-        setStatus("", "Listo · C++ / Embedded");
-      } catch (err) {
-        aiBubble.innerHTML = "";
-        aiBubble.appendChild(renderMarkdownLite("`[Error]` " + (err.message || "No se pudo conectar con el backend.")));
-        setStatus("err", "Error de conexión");
-      } finally {
-        sendBtn.disabled = false;
-        chatEl.scrollTop = chatEl.scrollHeight;
-      }
+    const data = await response.json();
+
+    if (!response.ok) {
+      throw new Error(data.error || "Error enviando pregunta");
     }
+
+    const id = data.id;
+    if (!id) throw new Error("No se recibió el identificador");
+
+    setStatus("busy", "Esperando respuesta del ESP32...");
+
+    let reply = "";
+    let attempts = 0;
+
+    while (attempts < 120) {
+      await new Promise(resolve => setTimeout(resolve, 2000));
+      attempts++;
+
+      const result = await fetch(
+        BACKEND_URL + "/api/result?id=" +
+        encodeURIComponent(id) +
+        "&initData=" + encodeURIComponent(tg.initData)
+      );
+
+      const resultData = await result.json();
+
+      if (!result.ok) {
+        throw new Error(resultData.error || "Error consultando respuesta");
+      }
+
+      if (resultData.status === "done") {
+        reply = resultData.reply || "";
+        break;
+      }
+
+      setStatus("busy", "La IA está trabajando... " + attempts);
+    }
+
+    if (!reply) {
+      throw new Error("Tiempo de espera agotado. Vuelve a intentarlo.");
+    }
+
+    aiBubble.innerHTML = "";
+    aiBubble.appendChild(renderMarkdownLite(reply));
+
+    conversation.push({
+      role: "assistant",
+      content: reply
+    });
+
+    setStatus("", "Conectado · ESP32 + Groq");
+
+  } catch (err) {
+    aiBubble.textContent = "Error: " + err.message;
+    setStatus("err", "Error de conexión");
+  } finally {
+    sendBtn.disabled = false;
+    chatEl.scrollTop = chatEl.scrollHeight;
+  }
+}
   </script>
 </body>
 </html>
